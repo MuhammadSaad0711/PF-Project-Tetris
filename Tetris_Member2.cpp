@@ -1,16 +1,58 @@
 #include <iostream>
 #include <string>
+#include <cstdlib>
+#include <ctime>
+#ifdef _WIN32
+#include <conio.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#include <termios.h>
+#include <sys/select.h>
+#endif
 using namespace std;
+
+#ifndef _WIN32
+termios originalTerminal;
+
+void restoreTerminal() {
+    tcsetattr(STDIN_FILENO, TCSANOW, &originalTerminal);
+}
+
+void setupTerminal() {
+    tcgetattr(STDIN_FILENO, &originalTerminal);
+    termios raw = originalTerminal;
+    raw.c_lflag &= ~(ICANON | ECHO);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+    atexit(restoreTerminal);
+}
+
+int kbhit() {
+    timeval tv = {0, 0};
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(STDIN_FILENO, &fds);
+    return select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv) > 0;
+}
+
+char getch() {
+    char ch = 0;
+    read(STDIN_FILENO, &ch, 1);
+    return ch;
+}
+#endif
 
 const string EMPTY = "  ";
 const string BLOCK = "\xE2\x96\x88\xE2\x96\x88";
-const string borderLeft =  "\u2590"; 
+const string borderLeft =  "\u2590";
 const string borderRight = "\u258C";
 const string borderTop = "\u2584";
 const string borderBottom = "\u2580";
-const string TL = "\u2597"; 
+const string TL = "\u2597";
 const string TR = "\u2596";
-const string BL = "\u259D"; 
+const string BL = "\u259D";
 const string BR = "\u2598";
 
 const int ROWS = 20;
@@ -60,27 +102,193 @@ string T[4][4] = {
 };
 
 void printBorder();
+void pauseMs(int ms);
+bool canPlace(const string piece[4][4], int pieceX, int pieceY);
+void drawPiece(const string piece[4][4], int pieceX, int pieceY);
+void erasePiece(const string piece[4][4], int pieceX, int pieceY);
+void spawnpiece(string piece[4][4], int &pieceX, int &pieceY);
+void rotatePiece(string piece[4][4], int &pieceX, int &pieceY);
 
 int main() {
+    #ifndef _WIN32
+        setupTerminal();
+    #endif
 
+    srand(time(0));
+    string currentPiece[4][4];
+    int XPosition = 0;
+    int YPosition = 0;
+
+    #ifdef _WIN32
+        SetConsoleOutputCP(CP_UTF8);
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD dwMode = 0;
+        GetConsoleMode(hOut, &dwMode);
+        #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+        #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+        #endif
+        SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    #endif
+
+    cout<<"\033[?25l"; //Hides Cursor
+    cout<<"\033[2J\033[H"; // Clear screen and move cursor to home position
     printBorder();
-    return 0;
+    cout<<"A = Left | D = Right | S = Down"<<endl;
+    cout<<"E = Soft Drop | Q = Quit"<<endl;
+
+    spawnpiece(currentPiece, XPosition, YPosition);
+    drawPiece(currentPiece, XPosition, YPosition);
+
+    int gravityspeed = 10;
+    int gravitycounter = 0;
+
+    while (true) {
+        if (kbhit()) {
+            char holder = getch();
+
+            int newX = XPosition;
+            int newY = YPosition;
+
+            switch (holder) {
+                case 'D':
+                case 'd':
+                    newX++;
+                    break;
+
+                case 'A':
+                case 'a':
+                    newX--;
+                    break;
+
+                case 'S':
+                case 's':
+                    newY++;
+                    break;
+
+                case 'E': //Soft Drop
+                case 'e':
+                    for (int i = 0; i < 5 && canPlace(currentPiece, newX, newY + 1); i++) {
+                        newY++;
+                    }
+                    break;
+
+                case 'Q':
+                case 'q':
+                    return 0;
+            }
+
+            if ((newX != XPosition || newY != YPosition) && canPlace(currentPiece, newX, newY)) {
+                erasePiece(currentPiece, XPosition, YPosition);
+                XPosition = newX;
+                YPosition = newY;
+                drawPiece(currentPiece, XPosition, YPosition);
+            }
+        }
+
+        gravitycounter++;
+        if (gravitycounter >= gravityspeed) {
+            if (canPlace(currentPiece, XPosition, YPosition + 1)) {
+                erasePiece(currentPiece, XPosition, YPosition);
+                YPosition++;
+                drawPiece(currentPiece, XPosition, YPosition);
+            } 
+            else {
+                spawnpiece(currentPiece, XPosition, YPosition);
+                drawPiece(currentPiece, XPosition, YPosition);
+            }
+            gravitycounter = 0;
+        }
+
+        pauseMs(20);
+    }
 }
 
 void printBorder() {
-    cout<<TL;
-    for (int i = 0;i<10;i++) {
-        cout<<borderTop<<borderTop;
+    cout << TL;
+    for (int i = 0; i < 10; i++) {
+        cout << borderTop << borderTop;
     }
-    cout<<TR<<endl;
+    cout << TR << endl;
 
-    for (int i = 0;i<20;i++) {
-        cout<<borderLeft<<string(20,' ')<<borderRight<<endl;
+    for (int i = 0; i < 20; i++) {
+        cout << borderLeft << string(20, ' ') << borderRight << endl;
     }
 
-    cout<<BL;
-    for (int i = 0;i < 10;i++) {
-        cout<<borderBottom<<borderBottom;
+    cout << BL;
+    for (int i = 0; i < 10; i++) {
+        cout << borderBottom << borderBottom;
     }
-    cout<<BR<<endl;
+    cout << BR << endl;
+}
+
+void pauseMs(int ms) {
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    usleep(ms * 1000);
+#endif
+}
+
+void drawPiece(const string piece[4][4], int pieceX, int pieceY) {
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            if (piece[r][c] == BLOCK) {
+                int bx = pieceX + c;
+                int by = pieceY + r;
+                if (bx >= 0 && bx < COLS && by >= 0 && by < ROWS) {
+                    cout << "\033[" << (2 + by) << ";" << (2 + bx * 2) << "H" << BLOCK;
+                }
+            }
+        }
+    }
+    cout.flush();
+}
+
+void erasePiece(const string piece[4][4], int pieceX, int pieceY) {
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            if (piece[r][c] == BLOCK) {
+                int bx = pieceX + c;
+                int by = pieceY + r;
+                if (bx >= 0 && bx < COLS && by >= 0 && by < ROWS) {
+                    cout << "\033[" << (2 + by) << ";" << (2 + bx * 2) << "H" << EMPTY;
+                }
+            }
+        }
+    }
+    cout.flush();
+}
+
+void spawnpiece(string piece[4][4], int &pieceX, int &pieceY) {
+    pieceX = COLS / 2 - 2;
+    pieceY = 0;
+
+    string (*shapes[7])[4] = {O, I, S, Z, L, J, T};
+    string (*chosen)[4] = shapes[rand() % 7];
+
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            piece[r][c] = chosen[r][c];
+        }
+    }
+}
+
+bool canPlace(const string piece[4][4], int pieceX, int pieceY) {
+    for (int r = 0;r<4;r++) {
+        for (int c = 0;c<4;c++) {
+            if (piece[r][c] == BLOCK) {
+                int x = pieceX + c;
+                int y = pieceY + r;
+
+                if (x<0||x>=COLS||y<0||y>=ROWS) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+void rotatePiece(string piece[4][4], int &pieceX, int &pieceY) {
+
 }
